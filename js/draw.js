@@ -42,6 +42,7 @@
     }
 
     function fail(error) {
+        if (failed) return;
         failed = true;
         rolling?.cancel();
         for (const id of ["start-game", "draw-next", "end-game", "reset-game"]) byId(id).disabled = true;
@@ -278,5 +279,13 @@
             renderControls();
         }
     });
-    openRoom().catch(fail);
+    openDuringBingoPublication(() => openRoom().catch(fail), () => {
+        failed = true;
+        rolling?.cancel();
+        document.body.dataset.view = "loading";
+        byId("room-content").hidden = true;
+        byId("open-participant").hidden = true;
+        byId("host-role").textContent = "公開終了";
+        message(BINGO_CLOSED_NOTICE);
+    });
 })();

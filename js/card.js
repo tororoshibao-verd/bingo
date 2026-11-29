@@ -121,6 +121,7 @@
     }
 
     function showError(message) {
+        if (failed) return;
         failed = true;
         setText("card-error-reason", message);
         showView("error");
@@ -223,5 +224,11 @@
             render();
         }, showReadError);
     }
-    connect().catch(showReadError);
+    openDuringBingoPublication(() => connect().catch(showReadError), () => {
+        failed = true;
+        document.querySelector(".card-badge.state-closed").textContent = "公開終了";
+        document.querySelector("#card-closed h1").textContent = "公開期間が終了しました";
+        document.querySelector("#card-closed p").textContent = BINGO_CLOSED_NOTICE;
+        showView("closed");
+    });
 })();

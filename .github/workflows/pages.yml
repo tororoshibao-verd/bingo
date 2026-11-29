@@ -23,6 +23,8 @@ jobs:
           persist-credentials: false
 
       - name: Validate and collect public site files
+        env:
+          FIREBASE_WEB_CONFIG: ${{ secrets.FIREBASE_WEB_CONFIG }}
         run: python3 scripts/build_site.py
 
       - uses: actions/upload-pages-artifact@v4

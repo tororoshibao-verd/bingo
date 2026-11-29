@@ -4,6 +4,8 @@ PCを抽選機、参加者のスマホをビンゴカードとして使うアプ
 
 **公開URL**　[Bonbon Bingo の抽選画面を開く](https://tororoshibao-verd.github.io/bingo/)
 
+**遊べる期間**　2026年12月29日 14:21（日本時間）まで。以降はデータベースの読み書きが終了し、トップページとカード画面に終了案内が出ます。
+
 ## 遊び方
 
 1. 進行役がPCでトップページを開くと、受付中のゲームが1つ作られます。作成後にアドレス欄に表示されるURLから、同じブラウザで進行を再開できます。
@@ -20,29 +22,24 @@ PCを抽選機、参加者のスマホをビンゴカードとして使うアプ
 
 | 順番 | コード | 何が起きるか |
 | --- | --- | --- |
-| 1 | `js/firebase-config.js`、`js/storage.js` の `connect` | 端末のIndexedDBに保存されている匿名セッションを復元します。初回は認証窓口に匿名登録を依頼します。窓口だけがAPIキーを使ってFirebaseに接続し、その参加者のUIDと期限付きのIDトークンを返します。 |
+| 1 | `js/firebase-config.js`、`js/storage.js` の `connect` | ブラウザ用の設定でFirebaseを初期化し、Web SDKが保存済みの匿名セッションを復元します。初回だけ匿名ログインして参加者のUIDを取得します。 |
 | 2 | `js/draw.js` → `createGame` | PCがランダムなゲームIDを作り、`rooms/{gameId}` に進行役のUIDと受付状態を一緒に保存します。QRが指すのは、このゲームID付きのカード画面です。 |
 | 3 | `js/card.js` → `registerCard` | 参加ボタンを押すと `js/game.js` が5×5のカードを生成。表示名と盤面を `cards/{匿名UID}` に1回だけ保存します。再読み込み時は同じ場所から読みます。 |
-| 4 | `js/draw.js` → `drawNumber` | PCは未抽選の1〜75から1つ選び、`state/history` に追加します。表示時の版番号（`revision`）を確認し、読み取った状態がその後も変わっていない場合だけ書き込みます（HTTPの `ETag` と `If-Match`）。同じ状態を見ていた2つのタブで同時に押しても、確定は1回です。 |
-| 5 | `subscribeState` → `js/card.js` | スマホは `EventSource` を使い、FirebaseのREST APIから同じ `state` の変更通知を受け取ります（Server-Sent Events）。最初に現在の履歴を丸ごと受け取り、次からは更新のたびに最新番号と自分の盤面を描き直します。 |
+| 4 | `js/draw.js` → `drawNumber` | PCは未抽選の1〜75から1つ選び、`state/history` に追加します。Firebaseのトランザクションで表示時の版番号（`revision`）を確認し、状態が変わっていないときだけ更新します。同じ状態を見ていた2つのタブで同時に押しても、確定は1回です。 |
+| 5 | `subscribeState` → `js/card.js` | スマホはWeb SDKの `onValue` で同じ `state` の変更を受け取ります。最初に現在の履歴を丸ごと受け取り、次からは更新のたびに最新番号と自分の盤面を描き直します。 |
 | 6 | `database.rules.json` | Firebase側でアクセスを判定します。進行状態を書けるのは進行役だけ。参加者は受付中に自分のカードを作成でき、登録済みカードの書き換えはできません。 |
 
 たとえばPCで「23」が確定すると、DBの抽選履歴の末尾に23が加わります。スマホは更新通知を受けて最新番号に「I 23」を表示し、自分の盤面に23があればそのマスを開きます。途中で画面を閉じても、次に受け取る履歴から同じ状態を復元できます。
 
-## Firebaseと認証窓口の設定
+## Firebaseの設定と公開
 
-1. FirebaseのAuthenticationで「匿名」を有効にします。Realtime Databaseを作成し、ルール画面に `database.rules.json` の内容を公開します。
-2. Google Apps Scriptに `server/Code.gs` を配置します。「プロジェクトの設定」のスクリプトプロパティに `FIREBASE_WEB_API_KEY` と `FIREBASE_DATABASE_URL` を設定します。値はFirebaseのWebアプリ設定と実際のRealtime Databaseから取得します。
-3. Apps Scriptでウェブアプリとしてデプロイします。実行者を所有者、アクセス範囲を「全員」にすると、参加者はGoogleアカウントへのログインなしで使えます。所有者が許可するのは、認証窓口からFirebaseへの外部通信です。
-4. 発行された公開用の `/exec` URLを `runtime-config.json` の `authEndpoint` に設定します。PCとスマホはここから自分専用の認証情報を受け取り、以降は本人のIDトークンでRealtime Databaseに接続します。アプリの配信ファイルにFirebaseのAPIキーは含まれません。
+1. Firebaseの無料プラン「Spark」で、Authenticationの「匿名」を有効にします。Realtime Databaseを作成し、ルール画面で `database.rules.json` を公開します。進行役と参加者の権限、および今回の利用期限をDB側で判定します。
+2. FirebaseコンソールのWebアプリ設定から `apiKey`、`appId`、`authDomain`、`projectId`、実際のRealtime Databaseの `databaseURL` の5項目をJSONにまとめます。GitHubでのビルドではリポジトリのActionsシークレット `FIREBASE_WEB_CONFIG`、手元ではGit管理対象外の `firebase-config.local.json` に保存します。
+3. Pagesの公開元を「GitHub Actions」にすると、`main` へのpushでアプリとブラウザ用設定 `firebase-config.json` が配信されます。Web用のAPIキーは公開ファイルから確認できます。カードや抽選履歴の読み書きは、Firebaseが匿名UIDとDBルールで制御します。管理者用の秘密鍵は使いません。 [FirebaseのWeb用APIキー](https://firebase.google.com/docs/projects/api-keys?hl=ja)
 
-認証窓口は匿名登録とセッション更新の2種類のリクエストを処理します。カードを保存したり番号を引いたりできる範囲は、Firebase側で各リクエストのUIDとDBルールを照合して決まります。 [FirebaseのREST認証](https://firebase.google.com/docs/database/rest/auth?hl=ja)・[Firebaseのリアルタイム通知](https://firebase.google.com/docs/database/rest/retrieve-data?hl=ja#section-rest-streaming)
+## 手元での起動
 
-## 手元での起動と公開
-
-- プロジェクト直下で `python3 scripts/build_site.py`、続いて `python3 -m http.server 8000 --bind 127.0.0.1 --directory _site` を実行し、PCで `http://127.0.0.1:8000/` を開きます。
-- 同じWi-Fiのスマホで試す場合は、`--bind` にPCのLANアドレスを指定し、PCでもそのアドレスから開きます。QRにも同じアドレスが入ります。
-- GitHub Pagesの公開元は「GitHub Actions」です。`main` へのpushで同じビルドを実行し、HTML・CSS・JS、画像、フォント、認証窓口の公開URLを配信します。ビルド時に公開ファイルを限定し、キー形式の文字列が見つかると公開を止めます。
+プロジェクト直下で `python3 scripts/build_site.py`、続いて `python3 -m http.server 8000 --bind 127.0.0.1 --directory _site` を実行し、PCで `http://127.0.0.1:8000/` を開きます。同じWi-Fiのスマホで試す場合は、`--bind` にPCのLANアドレスを指定し、PCでもそのアドレスを開くと、QRにも同じアドレスが入ります。
 
 <details>
 <summary>前回の提出内容・設計ノート（localStorage版）</summary>

@@ -8,6 +8,24 @@ const BINGO_COLUMN_SIZE = 15;
 const BINGO_CENTER = 2;
 const BINGO_FREE = "FREE";
 
+// 公開終了は database.rules.json と同じ時刻。最終的なアクセス判定はFirebaseのサーバーが行う。
+const BINGO_PUBLIC_END = Date.parse("2026-12-29T14:21:00+09:00");
+const BINGO_CLOSED_NOTICE = "このビンゴの公開期間は終了しました（2026年12月29日 14:21 日本時間）。";
+
+function openDuringBingoPublication(start, showClosed) {
+    function checkDeadline() {
+        const remaining = BINGO_PUBLIC_END - Date.now();
+        if (remaining <= 0) {
+            showClosed();
+            return false;
+        }
+        // setTimeoutの上限を超える30日先でも、終了時刻に再確認できるよう分けて待つ。
+        window.setTimeout(checkDeadline, Math.min(remaining, 2147483647));
+        return true;
+    }
+    if (checkDeadline()) start();
+}
+
 // 手順1　ゲーム開始時のプールを作る。引数を渡すとカードの列の候補も作れる。
 function createNumberPool(start = 1, end = BINGO_BALL_COUNT) {
     if (!Number.isInteger(start) || !Number.isInteger(end)

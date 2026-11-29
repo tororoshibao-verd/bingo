@@ -2,9 +2,11 @@
 
 import fcntl
 import json
+import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,18 +33,41 @@ def read_source(name):
 
 
 def public_config():
+    # Actionsはシークレットから、手元のプレビューはGit管理外のWeb設定から取得する。
+    source = os.environ.get("FIREBASE_WEB_CONFIG")
     try:
-        config = json.loads(read_source("runtime-config.json"))
+        if source is None:
+            source = read_source("firebase-config.local.json")
+        config = json.loads(source)
     except (OSError, ValueError):
-        raise SystemExit("runtime-config.json のJSONを確認してください。") from None
-    if not isinstance(config, dict) or set(config) != {"authEndpoint"}:
-        raise SystemExit("runtime-config.json に設定できるのは authEndpoint のみです。")
-    endpoint = config["authEndpoint"]
-    if not isinstance(endpoint, str) or not re.fullmatch(
-        r"https://script\.google\.com/macros/s/AKfycb[A-Za-z0-9_-]+/exec", endpoint
+        raise SystemExit("FirebaseのWeb設定をJSON形式で指定してください。") from None
+
+    fields = ("apiKey", "appId", "authDomain", "projectId", "databaseURL")
+    if not isinstance(config, dict) or any(
+        not isinstance(config.get(name), str) or not config[name].strip() for name in fields
     ):
-        raise SystemExit("authEndpoint に公開した Apps Script の /exec URL を設定してください。")
-    return json.dumps({"authEndpoint": endpoint}).encode("utf-8")
+        raise SystemExit("FirebaseのWeb設定に必要な項目がありません。")
+    if not re.fullmatch(r"AIza[A-Za-z0-9_-]{35}", config["apiKey"]):
+        raise SystemExit("Firebase Webアプリ用のapiKeyを確認してください。")
+    try:
+        database = urlsplit(config["databaseURL"])
+        valid_database = (
+            database.scheme == "https" and database.hostname
+            and database.hostname.endswith((".firebaseio.com", ".firebasedatabase.app"))
+            and database.username is None and database.password is None and database.port is None
+            and database.path in ("", "/") and not database.query and not database.fragment
+        )
+    except ValueError:
+        valid_database = False
+    if not valid_database:
+        raise SystemExit("Firebase Realtime DatabaseのHTTPS URLを確認してください。")
+
+    # 認証とDBが使う5項目だけを配信する。管理用の資格情報は成果物やログに書き出さない。
+    public = {name: config[name] for name in fields if name != "apiKey"}
+    if FORBIDDEN.search(json.dumps(public).encode()):
+        raise SystemExit("Web設定の公開項目に秘密情報が含まれています。")
+    public["apiKey"] = config["apiKey"]
+    return json.dumps(public).encode("utf-8")
 
 
 def build_site():
@@ -60,14 +85,15 @@ def build_site():
         elif site.exists():
             raise SystemExit("_site がファイルになっています。配信フォルダを作成できません。")
 
-        for name in (*PUBLIC_FILES, "runtime-config.json"):
-            content = public_config() if name == "runtime-config.json" else read_source(name)
+        for name in PUBLIC_FILES:
+            content = read_source(name)
             if FORBIDDEN.search(content):
                 raise SystemExit(f"公開できない設定を検出しました: {name}")
             target = staging / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
 
+        (staging / "firebase-config.json").write_bytes(public_config())
         staging.rename(site)
     print(f"_site に公開用ファイル {len(PUBLIC_FILES) + 1} 件を用意しました。")
 

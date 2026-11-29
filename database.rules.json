@@ -4,15 +4,15 @@
     ".write": false,
     "rooms": {
       "$roomId": {
-        ".write": "auth != null && !data.exists() && $roomId.matches(/^[a-f0-9-]{36}$/) && newData.child('hostUid').val() === auth.uid && newData.hasChild('state') && !newData.hasChild('cards') && !newData.hasChild('history')",
+        ".write": "now < 1798521660000 && (auth != null && !data.exists() && $roomId.matches(/^[a-f0-9-]{36}$/) && newData.child('hostUid').val() === auth.uid && newData.hasChild('state') && !newData.hasChild('cards') && !newData.hasChild('history'))",
         ".validate": "newData.hasChild('hostUid')",
         "hostUid": {
-          ".read": "auth != null && (data.val() === auth.uid || !data.exists())",
+          ".read": "now < 1798521660000 && (auth != null && (data.val() === auth.uid || !data.exists()))",
           ".validate": "newData.isString()"
         },
         "state": {
-          ".read": "auth != null",
-          ".write": "auth != null && data.exists() && newData.exists() && root.child('rooms').child($roomId).child('hostUid').val() === auth.uid",
+          ".read": "now < 1798521660000 && (auth != null)",
+          ".write": "now < 1798521660000 && (auth != null && data.exists() && newData.exists() && root.child('rooms').child($roomId).child('hostUid').val() === auth.uid)",
           ".validate": "newData.hasChildren(['phase', 'revision']) && ((!data.exists() && newData.child('phase').val() === 'prepare' && newData.child('revision').val() === 0 && !newData.hasChild('history')) || (data.exists() && newData.child('revision').val() === data.child('revision').val() + 1 && ((data.child('phase').val() === 'prepare' && newData.child('phase').val() === 'playing' && !newData.hasChild('history')) || (data.child('phase').val() === 'playing' && (newData.child('phase').val() === 'playing' || newData.child('phase').val() === 'finished')))))",
           "phase": { ".validate": "newData.isString()" },
           "revision": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 77" },
@@ -25,10 +25,10 @@
           "$other": { ".validate": false }
         },
         "cards": {
-          ".read": "auth != null && root.child('rooms').child($roomId).child('hostUid').val() === auth.uid",
+          ".read": "now < 1798521660000 && (auth != null && root.child('rooms').child($roomId).child('hostUid').val() === auth.uid)",
           "$uid": {
-            ".read": "auth != null && auth.uid === $uid",
-            ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists() && root.child('rooms').child($roomId).child('state/phase').val() === 'prepare'",
+            ".read": "now < 1798521660000 && (auth != null && auth.uid === $uid)",
+            ".write": "now < 1798521660000 && (auth != null && auth.uid === $uid && !data.exists() && newData.exists() && root.child('rooms').child($roomId).child('state/phase').val() === 'prepare')",
             ".validate": "newData.hasChildren(['displayName', 'cardRows'])",
             "displayName": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 256" },
             "cardRows": {
@@ -44,8 +44,8 @@
           }
         },
         "history": {
-          ".read": "root.child('rooms').child($roomId).hasChild('hostUid') && !root.child('rooms').child($roomId).hasChild('state')",
-          ".write": "auth != null && root.child('rooms').child($roomId).child('hostUid').val() === auth.uid && !root.child('rooms').child($roomId).hasChild('state') && newData.exists()",
+          ".read": "now < 1798521660000 && (root.child('rooms').child($roomId).hasChild('hostUid') && !root.child('rooms').child($roomId).hasChild('state'))",
+          ".write": "now < 1798521660000 && (auth != null && root.child('rooms').child($roomId).child('hostUid').val() === auth.uid && !root.child('rooms').child($roomId).hasChild('state') && newData.exists())",
           ".validate": "newData.hasChild('0')",
           "$index": {
             ".validate": "$index.matches(/^(0|[1-6]?[0-9]|7[0-4])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= 75"
