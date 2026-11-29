@@ -39,6 +39,8 @@ PCを抽選機、参加者のスマホをビンゴカードとして使うアプ
 
 ## 手元での起動
 
+VS CodeのLive Serverでこのフォルダを開く場合は、PCで `http://127.0.0.1:5500/` を開きます。接続先を個別に設定していない場合は公開版と同じFirebaseにゲームを作成します。画面のQRは公開版のカード画面を指すため、スマホでもそのまま参加できます。別のFirebaseで開発する場合は、プロジェクト直下の `firebase-config.local.json` にその環境のWeb設定を保存します。
+
 プロジェクト直下で `python3 scripts/build_site.py`、続いて `python3 -m http.server 8000 --bind 127.0.0.1 --directory _site` を実行し、PCで `http://127.0.0.1:8000/` を開きます。同じWi-Fiのスマホで試す場合は、`--bind` にPCのLANアドレスを指定し、PCでもそのアドレスを開くと、QRにも同じアドレスが入ります。
 
 <details>

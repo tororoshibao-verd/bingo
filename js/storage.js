@@ -7,7 +7,7 @@ const BingoStore = (() => {
     // 手順1　SDKを読み込み、ブラウザに保存された匿名認証を復元する。初参加時だけ新しいUIDを発行する。
     async function openSession() {
         const sdk = "https://www.gstatic.com/firebasejs/13.4.0";
-        const [{ loadFirebaseConfig }, { initializeApp }, authSdk, database] = await Promise.all([
+        const [configModule, { initializeApp }, authSdk, database] = await Promise.all([
             import("./firebase-config.js"),
             import(`${sdk}/firebase-app.js`),
             import(`${sdk}/firebase-auth.js`),
@@ -15,7 +15,7 @@ const BingoStore = (() => {
         ]).catch(() => {
             throw new Error("Firebaseのプログラムを読み込めません。通信を確認してから再読み込みしてください。");
         });
-        const config = await loadFirebaseConfig().catch(() => {
+        const config = await configModule.loadFirebaseConfig().catch(() => {
             throw new Error("Firebaseの接続設定を読み込めません。Webアプリ設定とRealtime DatabaseのURLを確認してください。");
         });
         try {
@@ -23,7 +23,7 @@ const BingoStore = (() => {
             const auth = authSdk.getAuth(app);
             await auth.authStateReady();
             const user = auth.currentUser ?? (await authSdk.signInAnonymously(auth)).user;
-            session = { database, db: database.getDatabase(app), uid: user.uid };
+            session = { database, db: database.getDatabase(app), uid: user.uid, participantPage: configModule.participantPage };
             return user.uid;
         } catch (error) {
             if (["auth/admin-restricted-operation", "auth/operation-not-allowed"].includes(error.code)) {
@@ -74,7 +74,7 @@ const BingoStore = (() => {
     }
 
     function cardUrl(gameId) {
-        const url = new URL("card.html", location.href);
+        const url = new URL(session.participantPage ?? "card.html", location.href);
         url.searchParams.set("gameId", gameId);
         return url.href;
     }

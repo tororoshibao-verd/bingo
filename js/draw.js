@@ -66,7 +66,7 @@
         const url = BingoStore.cardUrl(gameId);
         const link = byId("join-url");
         link.href = link.textContent = url;
-        byId("local-link-note").hidden = !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+        byId("local-link-note").hidden = !["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname);
         try {
             const qr = qrcode(0, "M");
             qr.addData(url);

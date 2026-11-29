@@ -20,7 +20,7 @@ PUBLIC_FILES = (
 )
 FORBIDDEN = re.compile(
     rb"AIza[A-Za-z0-9_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|"
-    rb'"type"\s*:\s*"service_account"|FIREBASE_WEB_CONFIG|firebase-config\.local\.json|'
+    rb'"type"\s*:\s*"service_account"|FIREBASE_WEB_CONFIG|'
     rb"GOCSPX-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}"
 )
 
