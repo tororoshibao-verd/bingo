@@ -22,56 +22,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Collect site files
-        run: |
-          mkdir -p _site/css _site/js/vendor _site/images _site/fonts
-          cp index.html card.html _site/
-          cp css/room.css css/style.css _site/css/
-          cp js/game.js js/storage.js js/firebase-config.js js/draw.js js/card.js _site/js/
-          cp js/vendor/qrcode-1.4.4.js js/vendor/qrcode-LICENSE.txt _site/js/vendor/
-          cp images/*.svg _site/images/
-          cp fonts/Fredoka-Bold.ttf fonts/Fredoka-OFL.txt _site/fonts/
-
-      - name: Add Firebase web app configuration
-        env:
-          FIREBASE_WEB_CONFIG: ${{ secrets.FIREBASE_WEB_CONFIG }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          from urllib.parse import urlsplit
-
-          try:
-              config = json.loads(os.environ["FIREBASE_WEB_CONFIG"])
-          except (KeyError, ValueError):
-              raise SystemExit("FIREBASE_WEB_CONFIG must contain a Firebase Web app JSON object.") from None
-
-          required = ("apiKey", "appId", "authDomain", "projectId", "databaseURL")
-          optional = ("messagingSenderId", "storageBucket", "measurementId")
-          if not isinstance(config, dict) or any(
-              not isinstance(config.get(key), str) or not config[key].strip() for key in required
-          ):
-              raise SystemExit("FIREBASE_WEB_CONFIG is missing required Web app settings.")
-
-          try:
-              database = urlsplit(config["databaseURL"])
-              valid_url = (
-                  database.scheme == "https" and database.hostname
-                  and database.hostname.endswith((".firebaseio.com", ".firebasedatabase.app"))
-                  and database.username is None and database.password is None
-                  and database.port is None and database.path in ("", "/")
-                  and not database.query and not database.fragment
-              )
-          except ValueError:
-              valid_url = False
-          if not valid_url:
-              raise SystemExit("databaseURL must be an HTTPS Firebase Realtime Database instance URL.")
-
-          # 公開用のWeb設定だけを成果物に含める。値はログに出力しない。
-          public = {key: config[key] for key in required + optional if isinstance(config.get(key), str)}
-          Path("_site/firebase-config.local.json").write_text(json.dumps(public), encoding="utf-8")
-          PY
+      - name: Validate and collect public site files
+        run: python3 scripts/build_site.py
 
       - uses: actions/upload-pages-artifact@v4
         with:

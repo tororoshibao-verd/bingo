@@ -1,76 +1,76 @@
-// index.html / card.html → 各画面のJS → BingoStore → Firebase Realtime Database の順で読み書きする。
-// rooms/{gameId}/hostUid は進行役、state は全員の抽選履歴、cards/{uid} は参加者1人の確定カード。
+// /rooms/{gameId}/hostUid は進行役、state は抽選履歴、cards/{uid} は参加者の確定カード。
+// 画面はこの窓口を使う。認証はサーバー経由、読み書きとリアルタイム通知はFirebaseのREST APIを使う。
 const BingoStore = (() => {
-    let session;
-    let connecting;
+    let sessionFor;
+    let uid;
+    const watchers = new Set();
+    const connectionListeners = new Set();
+    let connected = false;
 
-    // 手順1　SDKを読み込み、ブラウザに保存された匿名認証を復元する。初参加時だけ新しいUIDを発行する。
-    async function openSession() {
-        const sdk = "https://www.gstatic.com/firebasejs/13.4.0";
-        const [{ loadFirebaseConfig }, { initializeApp }, authSdk, database] = await Promise.all([
-            import("./firebase-config.js"),
-            import(`${sdk}/firebase-app.js`),
-            import(`${sdk}/firebase-auth.js`),
-            import(`${sdk}/firebase-database.js`),
-        ]).catch(() => {
-            throw new Error("Firebaseのプログラムを読み込めません。通信を確認してから再読み込みしてください。");
-        });
-        const config = await loadFirebaseConfig().catch(() => {
-            throw new Error("Firebaseの接続設定を読み込めません。Webアプリ設定とRealtime DatabaseのURLを確認してください。");
-        });
-        try {
-            const app = initializeApp(config);
-            const auth = authSdk.getAuth(app);
-            await auth.authStateReady();
-            const user = auth.currentUser ?? (await authSdk.signInAnonymously(auth)).user;
-            session = { database, db: database.getDatabase(app), uid: user.uid };
-            return user.uid;
-        } catch (error) {
-            if (["auth/admin-restricted-operation", "auth/operation-not-allowed"].includes(error.code)) {
-                throw new Error("Firebase Authenticationで匿名ログインを有効にしてください。");
-            }
-            throw new Error("Firebaseにログインできませんでした。通信と接続設定を確認してください。");
-        }
+    async function connect() {
+        ({ currentSession: sessionFor } = await import("./firebase-config.js"));
+        uid = (await sessionFor()).uid;
+        return uid;
     }
 
-    function connect() {
-        connecting ??= openSession().catch(error => {
-            connecting = null;
-            throw error;
-        });
-        return connecting;
-    }
-
-    function roomRef(gameId, child = "") {
+    function roomPath(gameId, child = "") {
         if (typeof gameId !== "string" || !/^[a-f0-9-]{36}$/.test(gameId)) {
             throw new Error("ゲームIDが正しくありません。進行役の参加リンクを開いてください。");
         }
-        return session.database.ref(session.db, `rooms/${gameId}${child ? "/" + child : ""}`);
+        return `rooms/${gameId}${child ? "/" + child : ""}`;
     }
 
-    // 手順2　1ゲームに1つのURLを用意する。set で進行役と初期状態を一度に保存する。
+    // Firebase IDトークンはこのリクエストだけに付ける。参加URLや画面のメッセージには含めない。
+    function databaseUrl(session, path) {
+        const url = new URL(path + ".json", session.databaseURL + "/");
+        url.searchParams.set("auth", session.idToken);
+        return url;
+    }
+
+    function denied() {
+        const error = new Error("このゲームの読み書きが許可されていません。");
+        error.code = "PERMISSION_DENIED";
+        return error;
+    }
+
+    async function request(path, { method = "GET", value, etag, withTag = false } = {}) {
+        const session = await sessionFor();
+        const headers = {};
+        if (withTag) headers["X-Firebase-ETag"] = "true";
+        if (etag) headers["if-match"] = etag;
+        if (value !== undefined) headers["Content-Type"] = "application/json";
+        let response;
+        try {
+            response = await fetch(databaseUrl(session, path), {
+                method, headers, body: JSON.stringify(value), cache: "no-store",
+                credentials: "omit", referrerPolicy: "no-referrer",
+            });
+        } catch {
+            throw new Error("Firebaseと通信できませんでした。接続を確認してください。");
+        }
+        if (response.status === 401 || response.status === 403) throw denied();
+        if (response.status === 412) return { conflict: true };
+        if (!response.ok) throw new Error("Firebaseのデータを読み書きできませんでした。");
+        const tag = response.headers.get("ETag");
+        if (withTag && !tag) throw new Error("Firebaseの変更履歴を確認できませんでした。");
+        return { value: await response.json(), etag: tag };
+    }
+
+    // 手順1　ルームの初期状態と進行役UIDを一度に保存する。
     async function createGame() {
         const bytes = crypto.getRandomValues(new Uint8Array(18));
-        const gameId = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-        await session.database.set(roomRef(gameId), {
-            hostUid: session.uid,
-            state: { phase: "prepare", revision: 0 },
-        });
+        const gameId = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+        await request(roomPath(gameId), { method: "PUT", value: { hostUid: uid, state: { phase: "prepare", revision: 0 } } });
         return gameId;
     }
 
     async function isHost(gameId) {
         try {
-            const snapshot = await session.database.get(roomRef(gameId, "hostUid"));
-            return snapshot.val() === session.uid;
+            return (await request(roomPath(gameId, "hostUid"))).value === uid;
         } catch (error) {
-            if (permissionDenied(error)) return false;
+            if (error.code === "PERMISSION_DENIED") return false;
             throw error;
         }
-    }
-
-    function permissionDenied(error) {
-        return /permission[ _-]denied/i.test(error.code || error.message);
     }
 
     function cardUrl(gameId) {
@@ -79,14 +79,21 @@ const BingoStore = (() => {
         return url.href;
     }
 
-    function cardLabel(uid) {
-        return "CARD-" + uid.slice(0, 6);
+    function cardLabel(userId) {
+        return "CARD-" + userId.slice(0, 6);
     }
 
-    // Realtime Databaseは空配列を保存しないため、抽選前のhistoryは読み込み時に空配列に戻す。
-    function readState(snapshot) {
-        if (!snapshot.exists()) return null;
-        const { phase, revision, history = [] } = snapshot.val();
+    // RESTの部分更新では配列の添字もパスになる。連続した0始まりの添字を配列に戻す。
+    function asArray(value) {
+        if (Array.isArray(value) || !value || typeof value !== "object") return value;
+        const keys = Object.keys(value);
+        return keys.every((key, i) => key === String(i)) ? Object.values(value) : value;
+    }
+
+    function readState(value) {
+        if (value === null) return null;
+        const { phase, revision } = value;
+        const history = asArray(value.history ?? []);
         if (!["prepare", "playing", "finished"].includes(phase) || !Number.isInteger(revision)) {
             throw new Error("ゲームの進行状態を読み込めませんでした。");
         }
@@ -94,82 +101,170 @@ const BingoStore = (() => {
         return { phase, revision, history };
     }
 
-    function readCard(gameId, snapshot) {
-        if (!snapshot.exists()) return null;
-        const { cardRows, displayName } = snapshot.val();
+    function readCard(gameId, cardId, value) {
+        if (value === null) return null;
+        const cardRows = asArray(value.cardRows).map(asArray);
         validateCard(cardRows);
-        return { gameId, cardId: snapshot.key, cardRows, displayName, registered: true };
+        return { gameId, cardId, cardRows, displayName: value.displayName, registered: true };
     }
 
-    // 手順3　参加ボタンでUIDをキーに1枚登録する。受付終了・他人名義・再登録はDBルールでも拒否する。
+    // 手順2　同じ参加URLから、匿名UIDの場所が空のときだけ1枚保存する。別タブが先に登録したら復元する。
     async function registerCard(gameId, displayName) {
-        const cardRef = roomRef(gameId, "cards/" + session.uid);
-        const card = { displayName: displayName.trim() || cardLabel(session.uid), cardRows: createCard() };
+        const path = roomPath(gameId, "cards/" + uid);
+        const saved = (await request(path)).value;
+        if (saved) return readCard(gameId, uid, saved);
+        const card = { displayName: displayName.trim() || cardLabel(uid), cardRows: createCard() };
         try {
-            const result = await session.database.runTransaction(cardRef, saved => {
-                if (saved === null) return card;
-            }, { applyLocally: false });
-            return readCard(gameId, result.snapshot);
+            const result = await request(path, { method: "PUT", etag: "null_etag", value: card });
+            if (!result.conflict) return readCard(gameId, uid, result.value);
         } catch (error) {
-            if (!permissionDenied(error)) throw error;
-            // 同じUIDの別タブが先に登録した場合、その1枚を復元する。
-            const saved = await session.database.get(cardRef);
-            if (saved.exists()) return readCard(gameId, saved);
-            const state = await session.database.get(roomRef(gameId, "state"));
-            if (!state.exists()) throw new Error("ゲームが見つかりません。参加リンクを確認してください。");
-            if (state.child("phase").val() !== "prepare") throw new Error("このゲームの参加受付は終了しました。");
-            throw new Error("カードを登録できません。表示名とデータベースのルールを確認してください。");
+            if (error.code !== "PERMISSION_DENIED") throw error;
         }
+        const winner = (await request(path)).value;
+        if (winner) return readCard(gameId, uid, winner);
+        const state = (await request(roomPath(gameId, "state"))).value;
+        if (!state) throw new Error("ゲームが見つかりません。参加リンクを確認してください。");
+        if (state.phase !== "prepare") throw new Error("このゲームの参加受付は終了しました。");
+        throw denied();
     }
 
-    // 手順4　onValue は初回と更新時の両方で呼ばれる。返した解除関数で前のゲームの購読を終了できる。
-    function watch(ref, parse, onData, onError) {
-        return session.database.onValue(ref, snapshot => {
-            let value;
+    function updateConnection() {
+        const next = watchers.size > 0 && [...watchers].every(watcher => watcher.ready);
+        if (next === connected) return;
+        connected = next;
+        for (const listener of connectionListeners) listener(next);
+    }
+
+    function subscribeConnection(listener) {
+        connectionListeners.add(listener);
+        listener(connected);
+        return () => connectionListeners.delete(listener);
+    }
+
+    // SSEのputは指定位置を置換し、patchは指定した子だけを更新する。nullはその子の削除。
+    function replaceAt(tree, keys, value) {
+        if (!keys.length) return value;
+        const [key, ...rest] = keys;
+        const result = Object.assign(Object.create(null), tree);
+        const child = replaceAt(result[key], rest, value);
+        if (child === null) delete result[key];
+        else result[key] = child;
+        return Object.keys(result).length ? result : null;
+    }
+
+    function mergeEvent(tree, kind, payload) {
+        const keys = payload.path.split("/").filter(Boolean);
+        if (kind === "put") return replaceAt(tree, keys, payload.data);
+        for (const [key, value] of Object.entries(payload.data)) {
+            tree = replaceAt(tree, [...keys, ...key.split("/")], value);
+        }
+        return tree;
+    }
+
+    // 手順3　EventSourceで初回の全体データと、その後の変更を受け取る。
+    // 再接続時の最初のputで状態を復元する。切断中は両画面のボタンを止める。
+    function watch(path, parse, onData, onError) {
+        const watcher = { ready: false };
+        watchers.add(watcher);
+        updateConnection();
+        let source, timer, tree = null, generation = 0, delay = 1000;
+
+        function close() {
+            generation++;
+            clearTimeout(timer);
+            source?.close();
+            source = null;
+            watcher.ready = false;
+            updateConnection();
+        }
+
+        function stop() {
+            close();
+            watchers.delete(watcher);
+            updateConnection();
+        }
+
+        function fail(error) {
+            stop();
+            onError(error);
+        }
+
+        function schedule(checkRead = false) {
+            close();
+            timer = setTimeout(() => open(checkRead), delay);
+            delay = Math.min(delay * 2, 15000);
+        }
+
+        async function open(checkRead = false, rejectedToken) {
+            const current = ++generation;
             try {
-                value = parse(snapshot);
+                const session = await sessionFor(rejectedToken);
+                if (current !== generation) return;
+                // EventSourceのerrorはHTTP状態を公開しない。再試行時だけGETでアクセス権を確認する。
+                if (checkRead) await request(path);
+                if (current !== generation) return;
+                const stream = source = new EventSource(databaseUrl(session, path));
+                const apply = event => {
+                    if (current !== generation) return;
+                    let result;
+                    try {
+                        tree = mergeEvent(tree, event.type, JSON.parse(event.data));
+                        result = parse(tree);
+                    } catch {
+                        return fail(new Error("ゲームのデータを読み込めませんでした。"));
+                    }
+                    delay = 1000;
+                    watcher.ready = true;
+                    onData(result);
+                    updateConnection();
+                };
+                stream.addEventListener("put", apply);
+                stream.addEventListener("patch", apply);
+                stream.addEventListener("cancel", () => { if (current === generation) fail(denied()); });
+                function renewStream() {
+                    if (current !== generation) return;
+                    close();
+                    open(false, session.idToken);
+                }
+                stream.addEventListener("auth_revoked", renewStream);
+                stream.onerror = () => { if (current === generation) schedule(true); };
+                timer = setTimeout(renewStream, Math.max(1000, session.expiresAt - Date.now() - 45000));
             } catch (error) {
-                onError(error);
-                return;
+                if (current !== generation) return;
+                if (error.code === "PERMISSION_DENIED" || error.code === "AUTH_REVOKED") fail(error);
+                else schedule(true);
             }
-            onData(value);
-        }, onError);
+        }
+
+        open();
+        return stop;
     }
 
     function subscribeState(gameId, onState, onError) {
-        return watch(roomRef(gameId, "state"), readState, onState, onError);
+        return watch(roomPath(gameId, "state"), readState, onState, onError);
     }
 
     function subscribeCard(gameId, onCard, onError) {
-        return watch(roomRef(gameId, "cards/" + session.uid), snap => readCard(gameId, snap), onCard, onError);
+        return watch(roomPath(gameId, "cards/" + uid), value => readCard(gameId, uid, value), onCard, onError);
     }
 
     function subscribeCards(gameId, onCards, onError) {
-        return watch(roomRef(gameId, "cards"), snapshot => {
-            const cards = [];
-            snapshot.forEach(child => { cards.push(readCard(gameId, child)); });
-            return cards;
-        }, onCards, onError);
+        return watch(roomPath(gameId, "cards"), value => Object.entries(value ?? {})
+            .map(([cardId, card]) => readCard(gameId, cardId, card)), onCards, onError);
     }
 
-    function subscribeConnection(onChange) {
-        const ref = session.database.ref(session.db, ".info/connected");
-        return session.database.onValue(ref, snap => onChange(snap.val() === true));
-    }
-
-    // 手順5　開始・抽選・終了はstateへのトランザクション。表示していたrevisionが最新の場合だけ確定する。
-    // 別タブが先に操作した場合は、サーバーの値で処理が再実行され、古い操作は取り消される。
+    // 手順4　現在値とETagを読み、表示時のrevisionと一致したら条件付きPUTで更新する。
+    // GETからPUTの間に別端末が進めた場合、Firebaseが412を返す。二重抽選を防いで最新表示を待つ。
     async function changeState(gameId, revision, requiredPhase, change) {
-        const result = await session.database.runTransaction(roomRef(gameId, "state"), current => {
-            // ローカルにまだ値がない場合は、サーバーとの比較で実データを取り直す。
-            if (current === null) return null;
-            if (current.revision !== revision || current.phase !== requiredPhase) return;
-            return { ...current, ...change(current), revision: revision + 1 };
-        }, { applyLocally: false });
-        if (!result.committed || !result.snapshot.exists()) {
-            throw new Error("進行状態が変わりました。最新の状態を確認してください。");
-        }
-        return readState(result.snapshot);
+        const path = roomPath(gameId, "state");
+        const { value, etag } = await request(path, { withTag: true });
+        const current = readState(value);
+        const stale = () => new Error("進行状態が変わりました。最新の状態を確認してください。");
+        if (current?.revision !== revision || current.phase !== requiredPhase) throw stale();
+        const next = { ...value, ...change(current), revision: revision + 1 };
+        const result = await request(path, { method: "PUT", etag, value: next });
+        if (result.conflict) throw stale();
+        return readState(result.value);
     }
 
     function startGame(gameId, revision) {
@@ -178,11 +273,10 @@ const BingoStore = (() => {
 
     function drawNumber(gameId, revision, pickedNumber) {
         return changeState(gameId, revision, "playing", current => {
-            const history = current.history ?? [];
-            const remaining = createNumberPool().filter(number => !history.includes(number));
-            const number = pickedNumber ?? drawOne(remaining, history)?.pickedNumber;
+            const remaining = createNumberPool().filter(number => !current.history.includes(number));
+            const number = pickedNumber ?? drawOne(remaining, current.history)?.pickedNumber;
             if (!remaining.includes(number)) throw new Error("この番号は抽選できません。抽選履歴を確認してください。");
-            return { history: [...history, number] };
+            return { history: [...current.history, number] };
         });
     }
 

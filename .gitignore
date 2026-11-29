@@ -2,3 +2,5 @@
 /.firebase/
 /firebase-debug.log*
 /.firebaserc
+/_site/
+/.pages-build-*/
