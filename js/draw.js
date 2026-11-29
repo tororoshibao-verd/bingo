@@ -240,6 +240,8 @@
 
     const waiting = "対象回までの確認報告を待っています。";
 
+    // 手順5　簡易版では、保存済みカードと抽選履歴を getCardResult() に渡して当選を照合する。
+    // カードから毎回の確認報告を待つ処理は、この段階では省略する。当選表示と終了処理は既存の画面を使う。
     function evaluateCard(game, card, allowFallback) {
         let result;
         try {
@@ -323,6 +325,11 @@
         }, 16);
     }
 
+    // 手順4　先に「参加を締め切って開始」でDBの phase を playing にする。
+    // 開始後は新規参加が止まり、作成済みのカードは開き直せることを確認する。
+    // 「次の番号を引く」は既存の drawOne() と演出を使い、DBで phase と revision を確認して1球を保存する。
+    // PCで引いた番号がスマホに自動反映することを確認する。
+    // 手順5　終了はDBで phase を finished にする。「新しいゲーム」は新しい gameId でルームを作る。
     // ボタンを押したときに見ていたゲームIDと回を控える。ロックの待機中に別の状態になったら操作を取り消す。
     async function command(event) {
         const id = event.currentTarget.id;
@@ -416,6 +423,9 @@
         if (change.gameId && displayed && change.gameId !== displayed.gameId && change.type !== "game") return;
         scheduleRefresh(change.cardId);
     });
+    // 手順2　進行役の入口。最初は受付中のルームを1件作り、抽選画面を index.html?gameId=… で開く。
+    // ルームを開き直すときは、匿名認証の UID とDBの hostUid が一致する場合に操作を有効にする。
+    // カード個別の発行ボタンは共通の参加URLを表示する操作へ。まずURLからカード画面が開くことを確認する。
     function connect() {
         if (!releaseHost) {
             lockError = null;

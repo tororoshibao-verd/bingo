@@ -1,5 +1,55 @@
 // 保存とタブ間の通知をまとめる窓口。画面はこの中のキーを直接書き換えない。
 // 進行役が使い続ける鍵と、全タブが短時間だけ借りる書き込み用の鍵を分ける。
+/*
+ * Firebase版を作る手順 1　ここで接続・匿名認証・DBの権限設定を準備する。
+ * 既存の index.html / card.html → 画面のJS → BingoStore → 保存先、という呼び出し順を使う。
+ * 抽選・カード生成・ビンゴ判定は game.js の関数をそのまま使う。
+ *
+ * 1-1　Firebaseコンソールで `bonbonbingo` のWebアプリ設定を開く。
+ *      受け取った firebaseConfig に、Realtime Database の「データ」タブにある databaseURL を足す。
+ *      「Authentication → ログイン方法 → 匿名」が有効になっていることを確認する。
+ *      storage.js は通常の script で読まれる。学習用の最初の接続は、非同期関数の中で import() を試す。
+ *
+ *        const sdk = "https://www.gstatic.com/firebasejs/13.4.0";
+ *        const { initializeApp } = await import(`${sdk}/firebase-app.js`);
+ *        const { getAuth, signInAnonymously } = await import(`${sdk}/firebase-auth.js`);
+ *        const { getDatabase, ref, get, set, onValue, runTransaction } =
+ *            await import(`${sdk}/firebase-database.js`);
+ *        const app = initializeApp(firebaseConfig);
+ *        const auth = getAuth(app);
+ *        await auth.authStateReady();
+ *        const user = auth.currentUser ?? (await signInAnonymously(auth)).user;
+ *        const db = getDatabase(app);
+ *
+ *      初期化は画面につき一度。両画面で認証し、同じブラウザでは復元された user.uid を使う。
+ *      まずコンソールで認証できたことを確認する。DBの読み書きは次のルールで許可してから試す。
+ *
+ * 1-2　DBではルームごとに次の位置に保存する。gameId は共有URLに入れる。
+ *      rooms/{gameId}/hostUid       ルームを作った匿名ユーザーの UID
+ *      rooms/{gameId}/state         phase、history、revision など公開する進行状態
+ *      rooms/{gameId}/cards/{uid}   その参加者の確定した cardRows と displayName
+ *      保存を始めた直後は空の履歴やカード一覧が null で返るので、読込時に [] / {} を補う。
+ *
+ * 1-3　試作のルールは別のデータ配置用。上の配置に合わせて Realtime Database のルールを用意する。
+ *      ルーム作成時は hostUid と認証中の UID が一致することを確認し、作成後は hostUid を固定する。
+ *      state の読取はルームを開いた認証済みユーザー、更新はそのルームの進行役に許可する。
+ *      カードの読取は本人と進行役。登録は受付中の本人に限り、登録済みカードの上書きは拒否する。
+ *      ルーム全体に読取を許可するとカードにも適用されるので、公開範囲は state で指定する。
+ *
+ * 1-4　ref(db, `rooms/${gameId}/state`) でいま使うルームの進行状態を指す。
+ *      await get(stateRef) は一回だけ読む。snapshot.exists() と snapshot.val() で中身を確認する。
+ *      set は指定した場所を置き換えるため、新規ルームの初期保存に使う。
+ *      onValue は初回と変更時に値を受け取る。runTransaction は最新値を確認しながら書き込む。
+ *
+ *        const stateRef = ref(db, `rooms/${gameId}/state`);
+ *        const snapshot = await get(stateRef);
+ *        console.log(snapshot.exists(), snapshot.val());
+ *        const unsubscribe = onValue(stateRef, next => console.log(next.val()));
+ *
+ *      次の手順でルームを1つ作り、進行役で受付中の状態を書いて、カード側で読めれば接続確認完了。
+ *      匿名認証でエラーが出たらログイン方法を、DBで PERMISSION_DENIED が出たらパスとルールを確認する。
+ *      Firebase公式の読み書きガイド https://firebase.google.com/docs/database/web/read-and-write
+ */
 const BingoStore = (() => {
     const prefix = "bonbon-bingo:";
     const pointerKey = prefix + "current";
@@ -272,6 +322,8 @@ const BingoStore = (() => {
         return prepareGame(gameId);
     }
 
+    // 手順4の保存先。runTransaction の中で phase と revision を確かめ、履歴の末尾に1球を足す。
+    // Web Locks は同じブラウザのタブ用。端末間の競合はDB側で確かめ、保存の完了を await する。
     function writeGame(game) {
         requireWriter(true);
         const previous = currentGame(game.gameId);
@@ -322,6 +374,8 @@ const BingoStore = (() => {
         return card;
     }
 
+    // 手順3の保存先。カードIDに UID を使い、同じキーに既存カードがあればそれを返す。
+    // 初回登録は空のキーへの条件付き書き込みにし、受付中かどうかはDBルールでも確認する。
     function writeCard(card) {
         requireWriter();
         const game = currentGame(card.gameId);
@@ -375,6 +429,9 @@ const BingoStore = (() => {
         save(cardKey("report", gameId, cardId), report);
     }
 
+    // 手順4の受信口。storage イベントをDBの onValue に置き換える。
+    // 受信した値を先にメモリに控え、readGame / readCard を呼ぶ既存の描画に渡す。
+    // 初回受信まで読込表示。ルームが変わるときは onValue が返す解除関数で旧ルームの購読を止める。
     function subscribe(callback) {
         function onChange(event) {
             if (event.storageArea !== localStorage) return;
@@ -392,6 +449,7 @@ const BingoStore = (() => {
         return () => window.removeEventListener("storage", onChange);
     }
 
+    // 手順2の共有リンク。card.html?gameId=… を生成し、全員で同じURLを使う。
     function cardUrl(gameId, cardId) {
         const url = new URL("card.html", location.href);
         url.search = new URLSearchParams({ gameId, cardId });

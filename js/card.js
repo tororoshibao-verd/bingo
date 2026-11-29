@@ -1,4 +1,5 @@
 // 参加者のタブ。URLで自分のカードを特定し、保存済みの配置と抽選履歴から画面を作る。
+// 手順3　参加URLから gameId を読み、匿名認証の UID から自分のカードIDを決める。
 (() => {
     const params = new URLSearchParams(location.search);
     const gameId = params.get("gameId");
@@ -47,6 +48,9 @@
         BingoStore.writeReport(report);
     }
 
+    // 手順3　受付中にURLを開いたら、既存の参加フォームを出す。「参加する」で初めてカードを作る。
+    // createCard() の結果と名前を自分のUIDの下へ保存し、再読込では保存済みの配置をそのまま表示する。
+    // 同じブラウザで参加ボタンを重ねて押しても、カードが1枚だけ登録されることを確認する。
     // 3. 発行、登録、開始、リセットがぶつかっても判断がずれないように、呼び出し側で短い鍵を取る。
     // 配置を生成できるのは、準備中の「配置がまだない発行票」を最初に開いた一度だけ。
     function loadCard(displayName) {
@@ -251,6 +255,8 @@
         updateEntryButtons();
     });
     byId("retry-card").addEventListener("click", refresh);
+    // 手順4　DBから抽選履歴を受け取ったら、renderTicket() に渡して盤面と最新番号を更新する。
+    // スマホを開き直したときも、最初に履歴全体を受け取り、閉じている間の抽選分まで反映する。
     BingoStore.subscribe((change) => {
         if (change.type === "clear" || (change.type === "game" && (!change.gameId || change.gameId === gameId))
             || (change.type === "card" && change.gameId === gameId && change.cardId === cardId)) {
