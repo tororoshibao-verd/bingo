@@ -1,3 +1,50 @@
+# Bonbon Bingo
+
+PCを抽選機、参加者のスマホをビンゴカードとして使うアプリです。PCに表示される共通のQRコードか参加URLで同じゲームに参加できます。ログイン画面やパスワードはありません。
+
+**公開URL**　[Bonbon Bingo の抽選画面を開く](https://tororoshibao-verd.github.io/bingo/)
+
+## 遊び方
+
+1. 進行役がPCでトップページを開くと、受付中のゲームが1つ作られます。作成後にアドレス欄に表示されるURLから、同じブラウザで進行を再開できます。
+2. 参加者はスマホでQRを読み取り、名前を入れて「このカードで参加する」を押します。「IDで始める」も選べます。参加ボタンを押した時点で、その人のカードが1枚確定します。
+3. 進行役が人数を確認して「参加を締め切って開始」を押し、「次の番号を引く」で抽選します。全員の画面に最新の番号が届き、該当するマスが自動で開きます。中央は最初からFREEです。
+4. 縦・横・斜めのいずれかがそろうとビンゴです。PCは初めてそろった抽選回と当選者を表示し、同じ回にそろった人を同着として扱います。スマホを閉じている人の分も判定します。
+5. 「ゲームを終了する」で結果が確定します。「新しいゲームを作成」を押すと、次のゲーム専用のQR・URLが発行されます。
+
+カードを開き直すときは、最初と同じ端末・ブラウザで元の参加URLを開いてください。匿名認証はブラウザの保存領域を使います。サイトデータを消した場合や別のブラウザで開いた場合は別の参加者として扱われます。
+
+## DBにつなぐ流れ
+
+既存の2画面は、どちらも `js/storage.js` の `BingoStore` を通じて Firebase Realtime Database を読み書きします。
+
+| 順番 | コード | 何が起きるか |
+| --- | --- | --- |
+| 1 | `js/firebase-config.js`、`js/storage.js` の `connect` | Webアプリの接続設定で Firebase を初期化。保存済みの匿名ユーザーを復元し、初回だけ匿名ログインしてUIDを取得します。 |
+| 2 | `js/draw.js` → `createGame` | PCがランダムなゲームIDを作り、`rooms/{gameId}` に進行役のUIDと受付状態を一緒に保存します。QRが指すのは、このゲームID付きのカード画面です。 |
+| 3 | `js/card.js` → `registerCard` | 参加ボタンを押すと `js/game.js` が5×5のカードを生成。表示名と盤面を `cards/{匿名UID}` に1回だけ保存します。再読み込み時は同じ場所から読みます。 |
+| 4 | `js/draw.js` → `drawNumber` | PCは未抽選の1〜75から1つ選び、`state/history` に追加します。トランザクションで変更前の版番号（`revision`）を照合するため、同じ状態を見ていた2つのタブから同時に押しても確定は1回です。 |
+| 5 | `subscribeState` → `js/card.js` | スマホは `onValue` で同じ `state` を購読します。最初に現在の履歴を丸ごと受け取り、次からは更新のたびに最新番号と自分の盤面を描き直します。 |
+| 6 | `database.rules.json` | Firebase側でアクセスを判定します。進行状態を書けるのは進行役だけ。参加者は受付中に自分のカードを作成でき、登録済みカードの書き換えはできません。 |
+
+たとえばPCで「23」が確定すると、DBの抽選履歴の末尾に23が加わります。スマホは更新通知を受けて最新番号に「I 23」を表示し、自分の盤面に23があればそのマスを開きます。途中で画面を閉じても、次に受け取る履歴から同じ状態を復元できます。
+
+## 開発用の起動
+
+- FirebaseでWebアプリを登録し、Authenticationのログイン方法で「匿名」を有効にします。Realtime Databaseを作成し、「ルール」にこのリポジトリの `database.rules.json` を公開します。
+- ローカルではプロジェクト直下の `firebase-config.local.json` にWebアプリ設定をJSONで保存します。Firebaseコンソールに表示された実際のRealtime DatabaseのURLを `databaseURL` として含めます。このファイルはGitの管理対象外です。Firebase Hostingを使う場合は同じサイトの予約URL `/__/firebase/init.json` からも設定を読み込めます。
+- このフォルダで `python3 -m http.server 8000 --bind 127.0.0.1` を実行し、PCで `http://127.0.0.1:8000/` を開きます。同じWi-Fiのスマホでも試す場合は `--bind` の値をPCのLANアドレスに変え、PC側でもそのアドレスから開くと、スマホが届くURLがQRになります。
+- Web用の接続設定はブラウザに配信されます。DBに書き込める人と対象データは匿名認証・DBルールで管理します。管理用サービスアカウントの秘密鍵は使いません。 [Firebase公式のAPIキー説明](https://firebase.google.com/docs/projects/api-keys?hl=ja)
+
+## GitHub Pagesでの公開
+
+GitHubリポジトリのActions用シークレット `FIREBASE_WEB_CONFIG` に、Webアプリの設定JSONを保存します。Pagesの公開元を「GitHub Actions」にすると、`main` へのpushでワークフローがアプリを配信します。設定値はGit履歴に保存せず、配信時にブラウザ用の設定ファイルを作ります。
+
+<details>
+<summary>前回の提出内容・設計ノート（localStorage版）</summary>
+
+以下は前回提出時の記録です。当時のコードは [旧版のコミット](https://github.com/tororoshibao-verd/bingo/tree/b706d95) で確認できます。
+
 # ①課題名
 ビンゴアプリ
 
@@ -413,3 +460,5 @@ GitHub Pagesで公開するだけでは、別ブラウザ・別端末のlocalSto
 - [MDN：Web Storage APIの利用](https://developer.mozilla.org/en-US/docs/Web/API/Web_Storage_API/Using_the_Web_Storage_API)
 
 ルール説明・API仕様はリンク先の原資料を参照する。
+
+</details>

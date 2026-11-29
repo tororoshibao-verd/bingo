@@ -1,0 +1,4 @@
+/firebase-config.local.json
+/.firebase/
+/firebase-debug.log*
+/.firebaserc

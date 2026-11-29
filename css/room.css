@@ -1,0 +1,12 @@
+.host-page[data-view="loading"] [data-show]:not([data-show~="loading"]) { display: none; }
+.room-invite img {
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  justify-self: center;
+  image-rendering: pixelated;
+}
+.room-share { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.room-share a { flex: 1 1 15rem; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+.room-players { display: grid; gap: 4px; margin: 0; padding-inline-start: 1.5rem; }
+.room-players:empty { display: none; }

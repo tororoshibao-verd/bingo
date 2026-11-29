@@ -6,12 +6,12 @@
   <title>マイカード｜Bonbon Bingo</title>
   <link rel="icon" type="image/svg+xml" href="images/heart.svg">
   <link rel="stylesheet" href="css/style.css">
-  <!-- 数字のルール、保存と変更通知、参加者用の表示の順に読み込む。 -->
+  <!-- game.js のビンゴ判定、storage.js のFirebase接続、card.js の参加画面の順に読み込む。 -->
   <script defer src="js/game.js"></script>
   <script defer src="js/storage.js"></script>
   <script defer src="js/card.js"></script>
 </head>
-<!-- URLの発行情報を確認してから card.js が data-card-state を切り替える。 -->
+<!-- URLで指定された部屋と匿名ユーザー自身のカードを確認してから card.js が data-card-state を切り替える。 -->
 <body class="card-page" data-card-state="loading">
   <!-- .card-shell は参加者の画面全体。PCではこの列を中央に保ち、左右に包装紙を表示する。 -->
   <div class="card-shell">
@@ -32,16 +32,18 @@
 
     <main class="card-main">
       <noscript>カードの表示・参加登録にはJavaScriptを有効にしてください。</noscript>
+      <p id="card-loading" role="status">ゲームを読み込んでいます…</p>
+      <p id="card-connection" class="entry-feedback" role="status" hidden>接続が切れています。再接続すると最新の状態を表示します。</p>
       <!-- 登録済みカードの表示。#card-play はゲーム中と終了後に共用し、終了後も最後の盤面を確認できる。 -->
       <div id="card-play" class="card-view">
-        <!-- 自分の当選が確定すると #card-result を開き、最初にそろった回を表示する。盤面も続けて確認できる。 -->
+        <!-- DBの抽選履歴で自分のカードがビンゴになったら #card-result を開き、最初にそろった回を表示する。盤面も続けて確認できる。 -->
         <div role="status" aria-atomic="true">
           <p id="card-result" class="bingo-banner" hidden>
             <strong class="bingo-word number">BINGO</strong>
             <span id="card-result-round"></span>
           </p>
         </div>
-        <!-- 最新の確定番号を示す。JSは保存された履歴の末尾から #card-letter・#card-number・#card-round を更新する。 -->
+        <!-- 最新の確定番号を示す。JSはFirebaseから受け取った抽選履歴の末尾から #card-letter・#card-number・#card-round を更新する。 -->
         <section class="latest-card-ball" aria-labelledby="latest-heading">
           <div>
             <h2 id="latest-heading">最新の番号</h2>
@@ -53,7 +55,7 @@
           </div>
         </section>
 
-        <!-- 自分のカード。登録済みの識別子と名前を #card-id と #card-name に書き戻す。長いIDも最後まで表示する。 -->
+        <!-- 自分のカード。匿名UIDから作った表示用カードIDと、登録時にDBに保存した名前を表示する。 -->
         <section class="player-ticket" aria-labelledby="card-title">
           <header class="ticket-owner">
             <div>
@@ -83,9 +85,9 @@
         <p id="card-end" class="card-sync state-ended">ゲームは終了しました</p>
       </div>
 
-      <!-- 初回登録。#card-entry は開始前の発行済み・未登録カードだけに見せる。 -->
+      <!-- 初回登録。同じ参加URLを全員が開き、受付中かつ自分のカードがまだないときだけフォームを見せる。 -->
       <section id="card-entry" class="card-view" aria-labelledby="entry-heading">
-        <!-- 発行されたカードの識別子。JSはURLと発行記録を照合して #entry-id と下の #fallback-id に同じIDを表示する。 -->
+        <!-- 匿名UIDから作った表示用カードIDを、#entry-id と下の #fallback-id に表示する。 -->
         <div class="entry-art">
           <div class="entry-ticket">
             <strong class="number" aria-hidden="true">B I N G O</strong>
@@ -95,7 +97,7 @@
           <img class="entry-candy" src="images/candy.svg" width="48" height="32" alt="">
         </div>
         <h1 id="entry-heading">カードの参加登録</h1>
-        <p class="entry-intro">ゲーム開始前に登録を済ませてね。</p>
+        <p class="entry-intro">ゲーム開始前に参加ボタンを押すと、自分のカードが発行されます。</p>
 
         <!-- #entry-name の内容が表示名。入力された文字数をJSで調べ、理由があれば #entry-feedback に表示する。 -->
         <form id="entry-form" class="entry-fields">
@@ -117,18 +119,18 @@
       <!-- 受付が締め切られた未登録カード。#card-closed に切り替え、入力・登録・報告を止める。 -->
       <section id="card-closed" class="card-view card-notice">
         <h1>参加受付は終了しました</h1>
-        <p>このカードは今回のゲームに登録されていません。</p>
+        <p>このブラウザでは、今回のゲームに参加登録されていません。</p>
       </section>
       <!-- 旧ゲームのカード。#card-reset に切り替え、以前の数字・名前・当選結果が表示されないようにする。 -->
       <section id="card-reset" class="card-view card-notice">
         <h1>ゲームがリセットされました</h1>
-        <p>参加するには、進行役に新しいカードを発行してもらってください。</p>
+        <p>進行役から新しい参加URLまたはQRコードを受け取ってください。</p>
       </section>
       <!-- データを読み込めない場合。JSは #card-error-reason に保存失敗・無効なURLなどの理由を表示する。 -->
       <section id="card-error" class="card-view card-notice" aria-live="polite">
         <h1>カードを確認できません</h1>
-        <p id="card-error-reason">カードの保存情報を読み込めませんでした。</p>
-        <!-- 読み込みエラーからの再試行。発行済みURLを保ったまま最新の保存内容を読み直す。 -->
+        <p id="card-error-reason">ゲームの情報を読み込めませんでした。</p>
+        <!-- 読み込みエラーからの再試行。同じ参加URLを開き直し、Firebaseに再接続する。 -->
         <button id="retry-card" class="button" type="button">もう一度読み込む</button>
       </section>
     </main>

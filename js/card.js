@@ -1,88 +1,25 @@
-// 参加者のタブ。URLで自分のカードを特定し、保存済みの配置と抽選履歴から画面を作る。
-// 手順3　参加URLから gameId を読み、匿名認証の UID から自分のカードIDを決める。
+// 同じ参加URLを開いても、匿名認証のUIDごとに別のカードが発行される。
 (() => {
-    const params = new URLSearchParams(location.search);
-    const gameId = params.get("gameId");
-    const cardId = params.get("cardId");
+    const gameId = new URLSearchParams(location.search).get("gameId");
     const byId = (id) => document.getElementById(id);
     const board = byId("card-grid").tBodies[0];
     const nameInput = byId("entry-name");
     const entryFeedback = byId("entry-feedback");
     const nameButton = byId("register-card");
     const idButton = byId("register-card-id");
+    let cardLabel;
+    // undefined は初回のDB通知待ち、null は「その場所にデータがない」を表す。
+    let game;
+    let card;
+    let connected = false;
     let registering = false;
+    let failed = false;
+    let loadedRoom = false;
     let displayedLayout = "";
 
     // 絵文字や結合文字も、参加者に見える一文字として数える。
     const segmenter = typeof Intl.Segmenter === "function"
         ? new Intl.Segmenter("ja", { granularity: "grapheme" }) : null;
-
-    // 1. 登録確定では、同じ排他区間で読み直した配置に名前を付ける。
-    // 失敗時は入力を残す。先に別タブで登録された場合、この処理には入らない。
-    function register(card, displayName) {
-        const registered = { ...card, displayName, registered: true };
-        try {
-            BingoStore.writeCard(registered);
-        } catch (error) {
-            return { view: "register", feedback: error.message };
-        }
-        return { view: "playing", card: registered };
-    }
-
-    // 2. 毎回、確認した抽選回数とビンゴ判定を一組で本人専用のキーに保存する。
-    // 同じURLを別タブで開いている場合は、保存済みの同じ報告を利用できる。
-    function reportRound(card, history) {
-        const report = createCardReport(card, history);
-        const previous = BingoStore.readReport(gameId, cardId);
-        if (previous) {
-            if (previous.checkedDrawCount > report.checkedDrawCount) {
-                throw new Error("カードの確認報告が抽選履歴より先に進んでいます。");
-            }
-            if (previous.checkedDrawCount === report.checkedDrawCount) {
-                if (previous.hasBingo !== report.hasBingo || previous.firstBingoAt !== report.firstBingoAt) {
-                    throw new Error("保存済みの確認報告がカードの判定結果と一致しません。");
-                }
-                return;
-            }
-        }
-        BingoStore.writeReport(report);
-    }
-
-    // 手順3　受付中にURLを開いたら、既存の参加フォームを出す。「参加する」で初めてカードを作る。
-    // createCard() の結果と名前を自分のUIDの下へ保存し、再読込では保存済みの配置をそのまま表示する。
-    // 同じブラウザで参加ボタンを重ねて押しても、カードが1枚だけ登録されることを確認する。
-    // 3. 発行、登録、開始、リセットがぶつかっても判断がずれないように、呼び出し側で短い鍵を取る。
-    // 配置を生成できるのは、準備中の「配置がまだない発行票」を最初に開いた一度だけ。
-    function loadCard(displayName) {
-        const game = BingoStore.readGame();
-        if (!game) throw new Error("ゲームが見つかりません。進行役から発行されたURLを開いてください。");
-        if (game.gameId !== gameId) return { view: "reset" };
-        if (!game.issuedIds.includes(cardId)) throw new Error("このゲームで発行されたカードのURLを開いてください。");
-
-        let card = BingoStore.readCard(gameId, cardId);
-        if (!card) throw new Error("発行済みカードの保存情報が見つかりません。");
-        if (game.phase === "prepare") {
-            if (card.cardRows === null) {
-                card = { ...card, cardRows: createCard() };
-                BingoStore.writeCard(card);
-            }
-            if (!card.registered) {
-                if (displayName === undefined) return { view: "register" };
-                const result = register(card, displayName);
-                return { ...result, game };
-            }
-        } else {
-            // 締切時点の名簿・配置・表示名と照合する。開始後に未登録枠を復活させない。
-            const participant = game.participants.find((entry) => entry.cardId === cardId);
-            if (!participant && !card.registered) return { view: "closed" };
-            if (!participant || !card.registered || participant.displayName !== card.displayName
-                || JSON.stringify(participant.cardRows) !== JSON.stringify(card.cardRows)) {
-                throw new Error("カードの保存情報がゲーム開始時の登録内容と一致しません。");
-            }
-            if (game.phase !== "finished") reportRound(card, game.history);
-        }
-        return { view: game.phase === "finished" ? "ended" : "playing", game, card };
-    }
 
     // 読み上げ用の通知も実際に値が変わったときだけ更新する。
     function setText(id, value) {
@@ -90,13 +27,12 @@
         if (element.textContent !== value) element.textContent = value;
     }
 
-    // 4. 保存した横5行を同じ順で並べる。二回目以降の抽選は盤面を残し、開いた印だけを更新する。
-    function renderBoard(card, history) {
-        const openCells = getOpenCells(card.cardRows, history);
-        const layout = JSON.stringify(card.cardRows);
+    // 保存した横5行を同じ順で並べる。二回目以降の抽選は盤面を残し、開いた印だけを更新する。
+    function renderBoard(cardRows, openCells) {
+        const layout = JSON.stringify(cardRows);
         if (layout !== displayedLayout) {
             board.replaceChildren();
-            for (const row of card.cardRows) {
+            for (const row of cardRows) {
                 const tr = board.insertRow();
                 for (const value of row) {
                     const cell = tr.insertCell();
@@ -132,10 +68,11 @@
         }
     }
 
-    // 5. 進行役が保存した履歴と、自分について確定した結果だけを反映する。
-    function renderTicket(card, game) {
-        renderBoard(card, game.history);
-        setText("card-id", cardId);
+    function renderTicket() {
+        // 進行役も同じ配置・同じ履歴で判定する。再接続後は閉じていた間の抽選も含めて復元できる。
+        const { openCells, firstBingoAt } = getCardResult(card.cardRows, game.history);
+        renderBoard(card.cardRows, openCells);
+        setText("card-id", cardLabel);
         setText("card-name", card.displayName);
         const round = game.history.length;
         const latest = game.history.at(-1);
@@ -143,14 +80,10 @@
         setText("card-number", latest ? String(latest) : "―");
         setText("card-letter", latest ? "BINGO"[Math.floor((latest - 1) / 15)] : "");
         byId("card-letter").hidden = !latest;
-        const badges = { prepare: "開始待ち", playing: "ゲーム中", final: "最終確認中" };
-        if (game.phase in badges) document.querySelector(".card-badge.state-playing").textContent = badges[game.phase];
+        document.querySelector(".card-badge.state-playing").textContent = game.phase === "prepare" ? "開始待ち" : "ゲーム中";
         setText("card-sync", game.phase === "prepare" ? "参加登録が完了しました" : `第${round}回まで反映済み`);
-
-        const win = game.winners.find((group) => group.cards.some((entry) =>
-            entry.gameId === gameId && entry.cardId === cardId));
-        setText("card-result-round", win ? `第${win.firstBingoAt}回で当選しました！` : "");
-        byId("card-result").hidden = !win;
+        setText("card-result-round", firstBingoAt ? `第${firstBingoAt}回で当選しました！` : "");
+        byId("card-result").hidden = !firstBingoAt;
     }
 
     function showFeedback(message = "", invalid = false) {
@@ -161,81 +94,78 @@
 
     function updateEntryButtons() {
         const hasName = nameInput.value.trim() !== "";
-        const available = document.body.dataset.cardState === "register" && !registering;
+        const available = document.body.dataset.cardState === "register" && connected && !registering;
         nameButton.disabled = !available || !hasName;
         idButton.hidden = hasName;
         idButton.disabled = !available || hasName;
     }
 
-    function render(state) {
-        document.body.dataset.cardState = state.view;
+    function showView(view) {
+        document.body.dataset.cardState = view;
+        byId("card-loading").hidden = view !== "loading";
+        byId("card-connection").hidden = connected || !["register", "playing"].includes(view);
         updateEntryButtons();
-        if (state.view === "register") {
-            setText("entry-id", cardId);
-            setText("fallback-id", cardId);
-            if (state.feedback) showFeedback(state.feedback);
+    }
+
+    // SDKのエラー本文には接続先が含まれる場合があるので、画面には操作に合わせた案内を出す。
+    function errorNotice(error, fallback) {
+        const code = String(error?.code || "").toLowerCase().replaceAll("_", "-");
+        if (code === "permission-denied" || code === "database/permission-denied") {
+            return "アクセスが許可されませんでした。進行役に参加URLと受付状況を確認してください。";
+        }
+        if (code === "auth/network-request-failed" || code === "network-error") {
+            return "通信できませんでした。ネットワーク接続を確認してから、もう一度お試しください。";
+        }
+        if (code.startsWith("auth/")) return "匿名認証に失敗しました。進行役に設定を確認してください。";
+        return fallback;
+    }
+
+    function showError(message) {
+        failed = true;
+        setText("card-error-reason", message);
+        showView("error");
+    }
+
+    function showReadError(error) {
+        showError(errorNotice(error, "ゲームの情報を読み込めませんでした。参加URLと接続を確認してください。"));
+    }
+
+    function render() {
+        if (failed || !game || card === undefined) return;
+        if (!card) {
+            setText("entry-id", cardLabel);
+            setText("fallback-id", cardLabel);
+            showView(game.phase === "prepare" ? "register" : "closed");
             return;
         }
 
-        nameInput.value = "";
-        showFeedback();
-        setText("entry-id", "");
-        setText("fallback-id", "");
-        if (state.view === "playing" || state.view === "ended") {
-            renderTicket(state.card, state.game);
-            return;
-        }
-        // リセット・締切・エラーの画面に、前のカードのIDや数字、当選メッセージを持ち越さない。
-        displayedLayout = "";
-        board.replaceChildren();
-        for (const id of ["card-id", "card-name", "card-letter", "card-number", "card-round", "card-result-round", "card-sync"]) {
-            setText(id, "");
-        }
-        byId("card-result").hidden = true;
-        if (state.view === "error") setText("card-error-reason", state.reason);
-    }
-
-    async function update(displayName) {
         try {
-            if (!gameId || !cardId) throw new Error("進行役から発行されたカードのURLを開いてください。");
-            const state = await BingoStore.withWrite(() => loadCard(displayName));
-            render(state);
-        } catch (error) {
-            render({ view: "error", reason: error.message });
+            renderTicket();
+            showView(game.phase === "finished" ? "ended" : "playing");
+        } catch {
+            showError("カードの配置または抽選履歴を読み取れませんでした。進行役に確認してください。");
         }
     }
 
-    // 6. 他タブの変更は「最新状態を読む合図」。連続した通知をまとめ、復帰時にも履歴の先頭から追いつく。
-    let refreshing = false;
-    let refreshRequested = false;
-    async function refresh() {
-        refreshRequested = true;
-        if (refreshing) return;
-        refreshing = true;
-        try {
-            while (refreshRequested) {
-                refreshRequested = false;
-                await update();
-            }
-        } finally {
-            refreshing = false;
-        }
-    }
-
-    // 両方の入口が同じ保存経路を使う。書き込み中の連打や他タブと同時の登録にも対応する。
+    // 手順3　参加ボタンで初めて rooms/{gameId}/cards/{uid} を作る。
+    // 同じUIDのカードがあれば保存済みの配置を使う。通信中の二度押しを防ぐ。
     async function submitRegistration(displayName) {
-        if (registering || document.body.dataset.cardState !== "register") return;
+        if (registering || !connected || document.body.dataset.cardState !== "register") return;
         registering = true;
+        showFeedback("カードを登録しています…");
         updateEntryButtons();
         try {
-            await update(displayName);
+            card = await BingoStore.registerCard(gameId, displayName);
+            showFeedback();
+            render();
+        } catch (error) {
+            showFeedback(errorNotice(error, "カードを登録できませんでした。受付状況を確認してから、もう一度お試しください。"));
         } finally {
             registering = false;
             updateEntryButtons();
         }
     }
 
-    // Enter は名前での登録にだけ使う。空欄なら、別のボタンで明示的にIDを選んでもらう。
     byId("entry-form").addEventListener("submit", (event) => {
         event.preventDefault();
         const name = nameInput.value.trim();
@@ -248,24 +178,50 @@
         submitRegistration(name);
     });
     idButton.addEventListener("click", () => {
-        if (!nameInput.value.trim()) submitRegistration(cardId);
+        if (!nameInput.value.trim()) submitRegistration("");
     });
     nameInput.addEventListener("input", () => {
         showFeedback();
         updateEntryButtons();
     });
-    byId("retry-card").addEventListener("click", refresh);
-    // 手順4　DBから抽選履歴を受け取ったら、renderTicket() に渡して盤面と最新番号を更新する。
-    // スマホを開き直したときも、最初に履歴全体を受け取り、閉じている間の抽選分まで反映する。
-    BingoStore.subscribe((change) => {
-        if (change.type === "clear" || (change.type === "game" && (!change.gameId || change.gameId === gameId))
-            || (change.type === "card" && change.gameId === gameId && change.cardId === cardId)) {
-            refresh();
+    byId("retry-card").addEventListener("click", () => location.reload());
+
+    // 手順4　匿名認証が終わってから、その部屋の進行状態と自分のカードだけを購読する。
+    // onValue は初回に現在値を、以後は変更のたびに新しい値を渡す。抽選ボタンとの直接通信は不要。
+    async function connect() {
+        if (!gameId) {
+            showError("進行役から受け取った参加URLかQRコードを開いてください。");
+            return;
         }
-    });
-    window.addEventListener("pageshow", refresh);
-    document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) refresh();
-    });
-    refresh();
+        const uid = await BingoStore.connect();
+        cardLabel = BingoStore.cardLabel(uid);
+
+        BingoStore.subscribeConnection((online) => {
+            connected = online;
+            showView(document.body.dataset.cardState);
+        });
+        // rooms/{gameId}/state の phase と history は全端末で共通。
+        BingoStore.subscribeState(gameId, (state) => {
+            game = state;
+            if (failed) return;
+            if (!game) {
+                if (loadedRoom) {
+                    showView("reset");
+                } else {
+                    showError("ゲームが見つかりません。進行役に参加URLを確認してください。");
+                }
+                return;
+            }
+            if (!loadedRoom) {
+                loadedRoom = true;
+                // rooms/{gameId}/cards/{uid} は自分用。登録前は null、登録後は名前と25マスが届く。
+                BingoStore.subscribeCard(gameId, (ownCard) => {
+                    card = ownCard;
+                    render();
+                }, showReadError);
+            }
+            render();
+        }, showReadError);
+    }
+    connect().catch(showReadError);
 })();
